@@ -1,0 +1,51 @@
+# MCP Memgraph SSE servers — persistent, shared across all Claude sessions.
+#
+# Usage:
+#   docker compose up -d --build
+#   docker compose logs -f
+#   docker compose down
+
+services:
+  mcp-memgraph:
+    build: .
+    container_name: mcp-memgraph-sse
+    ports:
+      - "8100:8000"
+    environment:
+      MEMGRAPH_URL: "bolt://host.docker.internal:7687"
+      MEMGRAPH_USER: ""
+      MEMGRAPH_PASSWORD: ""
+      MEMGRAPH_DATABASE: "memgraph"
+      MCP_READ_ONLY: "false"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_LOG_LEVEL: "INFO"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/sse')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  mcp-memgraph2:
+    build: .
+    container_name: mcp-memgraph2-sse
+    ports:
+      - "8101:8000"
+    environment:
+      MEMGRAPH_URL: "bolt://host.docker.internal:7689"
+      MEMGRAPH_USER: ""
+      MEMGRAPH_PASSWORD: ""
+      MEMGRAPH_DATABASE: "memgraph"
+      MCP_READ_ONLY: "false"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_LOG_LEVEL: "INFO"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/sse')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s

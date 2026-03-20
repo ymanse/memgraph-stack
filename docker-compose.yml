@@ -1,0 +1,172 @@
+# Memgraph Stack - DB + MCP SSE (unified)
+#
+# Components:
+#   memgraph       (bolt:7687) - code-graph DB (dataset switching via .env)
+#   memgraph2      (bolt:7689) - claims/memory DB
+#   lab            (http:8081) - Memgraph Lab for memgraph
+#   lab2           (http:8082) - Memgraph Lab for memgraph2
+#   mcp-sse        (http:8100) - MCP SSE proxy → memgraph
+#   mcp-sse2       (http:8101) - MCP SSE proxy → memgraph2
+#   graphiti-mcp   (http:8104) - Graphiti MCP SSE → memgraph2
+#
+# Usage:
+#   docker compose up -d --build
+#   docker compose ps
+#   docker compose logs -f mcp-sse mcp-sse2 graphiti-mcp
+#   docker compose down
+
+services:
+  # ─── Memgraph 1: code-graph (dataset switching) ───
+  memgraph:
+    image: memgraph/memgraph-mage:latest
+    container_name: memgraph
+    ports:
+      - "7687:7687"
+      - "7444:7444"
+    volumes:
+      - ./datasets/${MG_DATASET}/snapshots:/var/lib/memgraph/snapshots
+      - ./datasets/${MG_DATASET}/data:/var/lib/memgraph/data
+      - ./datasets/${MG_DATASET}/log:/var/log/memgraph
+      - ./datasets/${MG_DATASET}/query_modules:/custom_modules
+      - ./configs/${MG_CONFIG}.conf:/etc/memgraph/memgraph.conf:ro
+    command: ["memgraph"]
+    restart: unless-stopped
+    networks:
+      - mgnet
+
+  # ─── Memgraph 2: claims/memory ───
+  memgraph2:
+    image: memgraph/memgraph-mage:latest
+    container_name: memgraph2
+    ports:
+      - "7689:7687"
+      - "7445:7444"
+    volumes:
+      - ./datasets/${MG_DATASET2}/snapshots:/var/lib/memgraph/snapshots
+      - ./datasets/${MG_DATASET2}/data:/var/lib/memgraph/data
+      - ./datasets/${MG_DATASET2}/log:/var/log/memgraph
+      - ./datasets/${MG_DATASET2}/query_modules:/custom_modules
+      - ./configs/${MG_CONFIG2}.conf:/etc/memgraph/memgraph.conf:ro
+    environment:
+      - MEMGRAPH=--log-level=INFO --storage-mode=IN_MEMORY_TRANSACTIONAL --storage-snapshot-interval-sec=300 --storage-snapshot-on-exit=true --storage-wal-enabled=false --bolt-num-workers=4 --memory-limit=8192
+    command: ["memgraph"]
+    restart: unless-stopped
+    networks:
+      - mgnet
+
+  # ─── Lab UIs ───
+  lab:
+    image: memgraph/lab:latest
+    container_name: memgraph-lab
+    ports:
+      - "8081:3000"
+    environment:
+      - QUICK_CONNECT_MG_HOST=memgraph
+      - QUICK_CONNECT_MG_PORT=7687
+    depends_on:
+      - memgraph
+    restart: unless-stopped
+    networks:
+      - mgnet
+
+  lab2:
+    image: memgraph/lab:latest
+    container_name: memgraph2-lab
+    ports:
+      - "8082:3000"
+    environment:
+      - QUICK_CONNECT_MG_HOST=memgraph2
+      - QUICK_CONNECT_MG_PORT=7687
+    depends_on:
+      - memgraph2
+    restart: unless-stopped
+    networks:
+      - mgnet
+
+  # ─── MCP SSE Proxies ───
+  mcp-sse:
+    build: ./mcp-memgraph-sse
+    container_name: mcp-memgraph-sse
+    ports:
+      - "8100:8000"
+    environment:
+      MEMGRAPH_URL: "bolt://memgraph:7687"
+      MEMGRAPH_USER: ""
+      MEMGRAPH_PASSWORD: ""
+      MEMGRAPH_DATABASE: "memgraph"
+      MCP_READ_ONLY: "false"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_LOG_LEVEL: "INFO"
+    depends_on:
+      - memgraph
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/sse')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - mgnet
+
+  mcp-sse2:
+    build: ./mcp-memgraph-sse
+    container_name: mcp-memgraph2-sse
+    ports:
+      - "8101:8000"
+    environment:
+      MEMGRAPH_URL: "bolt://memgraph2:7687"
+      MEMGRAPH_USER: ""
+      MEMGRAPH_PASSWORD: ""
+      MEMGRAPH_DATABASE: "memgraph"
+      MCP_READ_ONLY: "false"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_LOG_LEVEL: "INFO"
+    depends_on:
+      - memgraph2
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/sse')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - mgnet
+
+  # ─── Graphiti MCP Server (Memgraph backend) ───
+  graphiti-mcp:
+    build: ./graphiti-mcp
+    container_name: graphiti-mcp
+    ports:
+      - "8104:8000"
+    environment:
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+      MEMGRAPH_URI: "bolt://memgraph2:7687"
+      MEMGRAPH_USER: ""
+      MEMGRAPH_PASSWORD: ""
+      MEMGRAPH_DATABASE: "memgraph"
+      GRAPHITI_GROUP_ID: "${GRAPHITI_GROUP_ID:-main}"
+      SEMAPHORE_LIMIT: "10"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - D:/dev_ext/graphiti/mcp_server/main.py:/app/mcp/main.py:ro
+      - D:/dev_ext/graphiti/mcp_server/src:/app/mcp/src:ro
+      - D:/dev_ext/graphiti/graphiti_core:/usr/local/lib/python3.12/site-packages/graphiti_core:ro
+    depends_on:
+      - memgraph2
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/sse')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - mgnet
+
+networks:
+  mgnet:
+    driver: bridge
